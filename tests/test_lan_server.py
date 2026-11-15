@@ -63,3 +63,17 @@ class LanTests(unittest.TestCase):
             self.assertEqual(factory.call_args.kwargs['lan_ip'],'192.168.1.25')
             main([])
             self.assertEqual(run.call_args.kwargs['host'],'127.0.0.1')
+
+    def test_lan_flag_accepts_changed_private_ip(self):
+        app = create_app(self.directory.name, camera=Camera(), lan=True)
+        for host, peer, expected in (
+            ('192.168.1.143', '192.168.1.50', 200),
+            ('192.168.1.144', '192.168.1.50', 200),
+            ('example.com', '192.168.1.50', 403),
+            ('192.168.1.144', '8.8.8.8', 403),
+        ):
+            with TestClient(app, base_url=f'http://{host}:8765', client=(peer, 12345)) as client:
+                self.assertEqual(client.get('/').status_code, expected)
+        with patch('uvicorn.run') as run:
+            main(['--lan', '--data-dir', self.directory.name])
+            self.assertEqual(run.call_args.kwargs['host'], '0.0.0.0')

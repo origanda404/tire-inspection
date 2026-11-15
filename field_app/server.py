@@ -115,7 +115,7 @@ class Store:
             return [json.loads(row[0]) for row in db.execute("SELECT payload FROM sessions")]
 
 
-def create_app(data_dir=None, engine_factory=None, camera=None, lan_ip=None):
+def create_app(data_dir=None, engine_factory=None, camera=None, lan_ip=None, lan=False):
     lan_ip = lan_address(lan_ip) if lan_ip is not None else None
     allowed_hosts = {"localhost", "127.0.0.1"}
     allowed_hosts.add(lan_ip if lan_ip else "testserver")
@@ -152,12 +152,21 @@ def create_app(data_dir=None, engine_factory=None, camera=None, lan_ip=None):
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None)
     app.state.store = store
 
+    def allowed_lan_host(host):
+        if not lan or not host:
+            return False
+        try:
+            lan_address(host)
+        except ValueError:
+            return False
+        return True
+
     @app.middleware("http")
     async def network_guard(request: Request, call_next):
         # Explicit hosts prevent arbitrary DNS names from becoming trusted origins.
-        if request.url.hostname not in allowed_hosts:
+        if request.url.hostname not in allowed_hosts and not allowed_lan_host(request.url.hostname):
             return JSONResponse({"detail": "Host not allowed"}, status_code=403)
-        if lan_ip and (request.client is None or not local_peer(request.client.host)):
+        if (lan or lan_ip) and (request.client is None or not local_peer(request.client.host)):
             return JSONResponse({"detail": "Private LAN access only"}, status_code=403)
         if request.headers.get("sec-fetch-site") == "cross-site":
             return JSONResponse({"detail": "Cross-site request refused"}, status_code=403)
@@ -255,6 +264,16 @@ def create_app(data_dir=None, engine_factory=None, camera=None, lan_ip=None):
             raise HTTPException(503, "เชื่อมกล้องใหม่ไม่ได้: " + str(exc)) from exc
         return health()
 
+    @app.put("/api/camera/focus")
+    def camera_focus(locked: bool):
+        try:
+            camera.set_focus_lock(locked)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(503, str(exc)) from exc
+        return {"requested_lock": locked}
+
     @app.put("/api/camera/exposure")
     def camera_exposure(body: ExposureSettings):
         try:
@@ -279,7 +298,9 @@ def create_app(data_dir=None, engine_factory=None, camera=None, lan_ip=None):
             return Response(data, media_type="image/jpeg", headers={
                 "X-Frame-Sequence": str(info["sequence"]), "X-Frame-Age-Ms": str(info["age_ms"]),
                 "X-Exposure-Us": str(info.get("exposure_us") or ""),
-                "X-Analogue-Gain": str(info.get("analogue_gain") or "")})
+                "X-Analogue-Gain": str(info.get("analogue_gain") or ""),
+                "X-Focus-State": info.get("focus_state", "unknown"),
+                "X-Focus-Lock-Supported": "1" if info.get("focus_lock_supported") else "0"})
         except Exception as exc:
             raise HTTPException(503, "อ่านภาพกล้องไม่ได้: " + str(exc)) from exc
 
@@ -455,7 +476,9 @@ def create_app(data_dir=None, engine_factory=None, camera=None, lan_ip=None):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--lan-ip", help="Pi private IPv4 address to allow, e.g. 192.168.1.25")
+    network = parser.add_mutually_exclusive_group()
+    network.add_argument("--lan", action="store_true", help="Allow access by private IPv4 from the LAN")
+    network.add_argument("--lan-ip", help="Pi private IPv4 address to allow, e.g. 192.168.1.25")
     parser.add_argument("--data-dir", type=Path, help="Runtime data directory; otherwise uses TIRE_DATA_DIR")
     args = parser.parse_args(argv)
     try:
@@ -463,9 +486,9 @@ def main(argv=None):
     except ValueError as exc:
         parser.error(str(exc))
     import uvicorn
-    print(f"Open http://{address or '127.0.0.1'}:8765")
-    uvicorn.run(create_app(data_dir=args.data_dir, lan_ip=address),
-                host="0.0.0.0" if address else "127.0.0.1", port=8765, workers=1,
+    print("Open port 8765 using the Pi private IPv4" if args.lan else f"Open http://{address or '127.0.0.1'}:8765")
+    uvicorn.run(create_app(data_dir=args.data_dir, lan_ip=address, lan=args.lan),
+                host="0.0.0.0" if address or args.lan else "127.0.0.1", port=8765, workers=1,
                 proxy_headers=False)
 
 

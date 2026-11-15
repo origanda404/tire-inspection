@@ -28,6 +28,7 @@ class PiCamera:
         self.active_until = 0
         self.configuration = {}
         self.properties = {}
+        self.focus_lock_requested = False
         self.exposure_requested = {"mode": "auto", "exposure_us": 4000, "gain": 1.0}
 
     def start(self):
@@ -85,7 +86,29 @@ class PiCamera:
                 raise
             return self.diagnostics()
 
+    def set_focus_lock(self, locked):
+        with self.lock:
+            if self.device is None:
+                raise RuntimeError('เปิดกล้องก่อนตั้งโฟกัส')
+            if 'AfPause' not in self.device.camera_controls:
+                raise ValueError('กล้องไม่รองรับการล็อกโฟกัส')
+            from libcamera import controls
+            pause = controls.AfPauseEnum.Deferred if locked else controls.AfPauseEnum.Resume
+            self.device.set_controls({'AfPause': pause})
+            self.focus_lock_requested = locked
+
+    @staticmethod
+    def _focus_state(metadata):
+        # libcamera reports the autofocus and pause states per frame.
+        if metadata.get('AfPauseState') == 2:
+            return 'locked' if metadata.get('AfState') == 2 else 'lock_failed'
+        if metadata.get('AfPauseState') == 1:
+            return 'locking'
+        return {0: 'idle', 1: 'scanning', 2: 'focused', 3: 'failed'}.get(
+            metadata.get('AfState'), 'unknown')
+
     def _open(self):
+        self.focus_lock_requested = False
         if self.factory is None:
             from picamera2 import Picamera2
             device = Picamera2()
@@ -175,6 +198,7 @@ class PiCamera:
                 output = io.BytesIO()
                 preview.save(output, format='JPEG', quality=75)
                 finished = time.monotonic()
+                metadata['focus_lock_supported'] = 'AfPause' in device.camera_controls
                 metadata['exposure_requested'] = dict(self.exposure_requested)
                 metadata['camera_configuration'] = self.configuration
                 metadata['camera_properties'] = self.properties
@@ -217,11 +241,18 @@ class PiCamera:
         frame = self._read()
         return frame[2], {'sequence': frame[0], 'age_ms': round((time.monotonic() - frame[4]) * 1000, 1),
                           'exposure_us': frame[3].get('ExposureTime'),
-                          'analogue_gain': frame[3].get('AnalogueGain')}
+                          'analogue_gain': frame[3].get('AnalogueGain'),
+                          'focus_state': self._focus_state(frame[3]),
+                          'focus_lock_supported': frame[3]['focus_lock_supported']}
 
     def jpeg(self):
         # A full-size frame requested after the user's capture, never a preview JPEG.
-        frame = self._read(fresh=True)
+        with self.lock:
+            frame = self._read(fresh=True)
+            if frame[3]['focus_lock_supported'] and (
+                not self.focus_lock_requested or self._focus_state(frame[3]) != 'locked'
+            ):
+                raise RuntimeError('รอให้กล้องแสดงว่าล็อกโฟกัสแล้วก่อนถ่าย')
         output = io.BytesIO()
         frame[1].save(output, format='JPEG', quality=90)
         metadata = dict(frame[3], frame_sequence=frame[0], colour_processing='Picamera2 RGB; no inversion')

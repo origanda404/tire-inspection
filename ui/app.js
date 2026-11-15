@@ -2,6 +2,7 @@
 const $ = id => document.getElementById(id);
 let current = null, page = 'setup', working = false, live = false, previewURL = '', reviewDirty = false;
 let navigationVersion = 0, pollPending = false;
+let focusState = 'unknown', focusSupported = false;
 let previewVersion = 0, previewTimer = null, previewRequest = null;
 const states = {draft:'ร่าง · ภาพเก็บแล้ว',analyzing:'กำลังวิเคราะห์',review:'รอตรวจทาน',final:'ยืนยันบันทึกแล้ว',error:'วิเคราะห์ไม่สำเร็จ'};
 function notice(text='') { $('notice').textContent=text; $('notice').hidden=!text; }
@@ -19,7 +20,10 @@ function renderButtons(){
   const final=current?.status==='final', analyzing=current?.status==='analyzing';
   for(const id of ['create','loadModel','historyButton','startCamera','capture','analyze','saveReview','finalize','back'])$(id).disabled=working;
   if(!current)return;
-  $('capture').disabled=working||final||analyzing||!live;
+  const cameraBusy=working||final||analyzing||!live;
+  $('capture').disabled=cameraBusy||(focusSupported&&focusState!=='locked');
+  $('lockFocus').disabled=cameraBusy||!focusSupported||focusState!=='focused';
+  $('unlockFocus').disabled=cameraBusy||!focusSupported;
   $('analyze').disabled=working||final||analyzing||!current.images.length;
   $('saveReview').disabled=working||final||analyzing;
   $('finalize').disabled=working||current.status!=='review';
@@ -56,6 +60,8 @@ function render(fillReview=false){
 }
 async function health(){const h=await api('/health');$('health').textContent=(h.model_loaded?'โมเดลพร้อม':'ยังไม่โหลดโมเดล')+' · '+(h.camera_open?'กล้องเปิดแล้ว':'กล้องยังไม่เปิด')+' · พื้นที่ '+h.free_mb+' MB';$('modelVersion').textContent=h.model_version;if(h.model_error)notice(h.model_error);}
 function stopPreview(){
+  focusState='unknown';focusSupported=false;
+  $('focusStatus').textContent='รอภาพจากกล้อง';
   live=false;previewVersion++;clearTimeout(previewTimer);previewTimer=null;
   if(previewRequest)previewRequest.abort();previewRequest=null;
   $('preview').removeAttribute('src');
@@ -77,6 +83,13 @@ async function previewLoop(version){
     if(previous)URL.revokeObjectURL(previous);
     $('preview').hidden=false;$('previewNote').hidden=true;
     const actual=r.headers?.get('X-Exposure-Us'), gain=r.headers?.get('X-Analogue-Gain');
+    focusState=r.headers?.get('X-Focus-State')||'unknown';
+    focusSupported=r.headers?.get('X-Focus-Lock-Supported')==='1';
+    const focusLabels={idle:'รอโฟกัส',scanning:'กำลังหาโฟกัส',focused:'โฟกัสแล้ว กดล็อกก่อนถ่าย',
+      locking:'กำลังล็อกโฟกัส',locked:'ล็อกโฟกัสแล้ว',failed:'หาโฟกัสไม่สำเร็จ',
+      lock_failed:'ล็อกแล้วแต่โฟกัสไม่สำเร็จ กดปลดล็อกแล้วลองใหม่',unknown:'กล้องยังไม่รายงานสถานะโฟกัส'};
+    $('focusStatus').textContent=focusSupported?focusLabels[focusState]:'กล้องไม่รองรับการล็อกโฟกัส';
+    renderButtons();
     $('exposureActual').textContent=actual?'ค่าจริงจากกล้อง: '+actual+' µs · gain '+(gain||'ไม่รายงาน'):'กล้องยังไม่รายงานค่ารับแสงจริง';
   }catch(e){
     if(version!==previewVersion)return;
@@ -108,6 +121,13 @@ $('applyExposure').onclick=()=>run(async()=>{
   try{fillExposure(await api('/camera/exposure','PUT',body));}
   finally{startPreview();}
 });
+async function changeFocusLock(locked){
+  stopPreview();
+  try{await api('/camera/focus?locked='+locked,'PUT');}
+  finally{startPreview();}
+}
+$('lockFocus').onclick=()=>run(()=>changeFocusLock(true));
+$('unlockFocus').onclick=()=>run(()=>changeFocusLock(false));
 $('capture').onclick=()=>run(async()=>{current=await api('/sessions/'+current.id+'/capture','POST');render();});
 $('files').onchange=()=>run(async()=>{const files=[...$('files').files];for(const file of files){const form=new FormData();form.append('file',file);current=await api('/sessions/'+current.id+'/images','POST',form);render();}$('files').value='';});
 $('analyze').onclick=()=>run(async()=>{if(reviewDirty)await saveReview();stopPreview();current=await api('/sessions/'+current.id+'/analyze','POST');render();});
