@@ -216,7 +216,7 @@ class PiCamera:
                 self.frame = None  # Never display an old image as a healthy live feed.
                 self.condition.notify_all()
 
-    def _read(self, fresh=False):
+    def _read(self, fresh=False, accept=None, timeout_message=None):
         requested = time.monotonic()
         deadline = requested + self.FRAME_TIMEOUT
         with self.condition:
@@ -229,12 +229,14 @@ class PiCamera:
                 if self.error:
                     raise RuntimeError('กล้องขัดข้อง กรุณาเชื่อมต่อใหม่: ' + self.error)
                 frame = self.frame
-                if frame and time.monotonic() - frame[4] < 1 and (not fresh or frame[5] >= requested):
+                if (frame and time.monotonic() - frame[4] < 1
+                        and (not fresh or frame[5] >= requested)
+                        and (accept is None or accept(frame[3]))):
                     self.active_until = time.monotonic() + 0.5
                     return frame
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    raise TimeoutError('กล้องไม่ส่งภาพภายในเวลาที่กำหนด กรุณาเชื่อมต่อใหม่')
+                    raise TimeoutError(timeout_message or 'กล้องไม่ส่งภาพภายในเวลาที่กำหนด กรุณาเชื่อมต่อใหม่')
                 self.condition.wait(remaining)
 
     def preview(self):
@@ -246,17 +248,34 @@ class PiCamera:
                           'focus_lock_supported': frame[3]['focus_lock_supported']}
 
     def jpeg(self):
-        # A full-size frame requested after the user's capture, never a preview JPEG.
         with self.lock:
-            frame = self._read(fresh=True)
-            if frame[3]['focus_lock_supported'] and (
-                not self.focus_lock_requested or self._focus_state(frame[3]) != 'locked'
-            ):
-                raise RuntimeError('รอให้กล้องแสดงว่าล็อกโฟกัสแล้วก่อนถ่าย')
+            frame = self._capture_focused_frame()
         output = io.BytesIO()
         frame[1].save(output, format='JPEG', quality=90)
         metadata = dict(frame[3], frame_sequence=frame[0], colour_processing='Picamera2 RGB; no inversion')
         return output.getvalue(), metadata
+
+    def _capture_focused_frame(self):
+        # The caller holds the camera lifecycle lock until the selected frame is copied.
+        if self.device is None or 'AfPause' not in self.device.camera_controls:
+            return self._read(fresh=True)
+
+        focus_error = 'หาโฟกัสไม่สำเร็จ จัดยางให้นิ่ง จัดแสง แล้วลองถ่ายอีกครั้ง'
+        locked_or_failed = ('locked', 'lock_failed')
+        restore_auto = not self.focus_lock_requested
+        if restore_auto:
+            self._read(fresh=True, accept=lambda m: self._focus_state(m) == 'focused',
+                       timeout_message=focus_error)
+            self.set_focus_lock(True)
+        try:
+            frame = self._read(fresh=True, accept=lambda m: self._focus_state(m) in locked_or_failed,
+                               timeout_message='กล้องยังไม่ยืนยันการล็อกโฟกัส ลองถ่ายใหม่')
+            if self._focus_state(frame[3]) != 'locked':
+                raise RuntimeError(focus_error if restore_auto else 'ปลดล็อกโฟกัสเดิมแล้วลองถ่ายใหม่')
+            return frame
+        finally:
+            if restore_auto:
+                self.set_focus_lock(False)
 
     def diagnostics(self):
         with self.condition:

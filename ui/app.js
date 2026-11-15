@@ -21,7 +21,7 @@ function renderButtons(){
   for(const id of ['create','loadModel','historyButton','startCamera','capture','analyze','saveReview','finalize','back'])$(id).disabled=working;
   if(!current)return;
   const cameraBusy=working||final||analyzing||!live;
-  $('capture').disabled=cameraBusy||(focusSupported&&focusState!=='locked');
+  $('capture').disabled=cameraBusy;
   $('lockFocus').disabled=cameraBusy||!focusSupported||focusState!=='focused';
   $('unlockFocus').disabled=cameraBusy||!focusSupported;
   $('analyze').disabled=working||final||analyzing||!current.images.length;
@@ -85,7 +85,7 @@ async function previewLoop(version){
     const actual=r.headers?.get('X-Exposure-Us'), gain=r.headers?.get('X-Analogue-Gain');
     focusState=r.headers?.get('X-Focus-State')||'unknown';
     focusSupported=r.headers?.get('X-Focus-Lock-Supported')==='1';
-    const focusLabels={idle:'รอโฟกัส',scanning:'กำลังหาโฟกัส',focused:'โฟกัสแล้ว กดล็อกก่อนถ่าย',
+    const focusLabels={idle:'รอโฟกัส',scanning:'กำลังหาโฟกัส',focused:'เข้าโฟกัสแล้ว',
       locking:'กำลังล็อกโฟกัส',locked:'ล็อกโฟกัสแล้ว',failed:'หาโฟกัสไม่สำเร็จ',
       lock_failed:'ล็อกแล้วแต่โฟกัสไม่สำเร็จ กดปลดล็อกแล้วลองใหม่',unknown:'กล้องยังไม่รายงานสถานะโฟกัส'};
     $('focusStatus').textContent=focusSupported?focusLabels[focusState]:'กล้องไม่รองรับการล็อกโฟกัส';
@@ -128,7 +128,11 @@ async function changeFocusLock(locked){
 }
 $('lockFocus').onclick=()=>run(()=>changeFocusLock(true));
 $('unlockFocus').onclick=()=>run(()=>changeFocusLock(false));
-$('capture').onclick=()=>run(async()=>{current=await api('/sessions/'+current.id+'/capture','POST');render();});
+$('capture').onclick=()=>run(async()=>{
+  $('capture').textContent='กำลังถ่ายและเก็บภาพ…';
+  try{current=await api('/sessions/'+current.id+'/capture','POST');render();}
+  finally{$('capture').textContent='ถ่ายและเก็บภาพ';}
+});
 $('files').onchange=()=>run(async()=>{const files=[...$('files').files];for(const file of files){const form=new FormData();form.append('file',file);current=await api('/sessions/'+current.id+'/images','POST',form);render();}$('files').value='';});
 $('analyze').onclick=()=>run(async()=>{if(reviewDirty)await saveReview();stopPreview();current=await api('/sessions/'+current.id+'/analyze','POST');render();});
 $('saveReview').onclick=()=>run(async()=>{await saveReview();render();});

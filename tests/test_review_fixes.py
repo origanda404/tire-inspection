@@ -163,30 +163,48 @@ class InputTests(unittest.TestCase):
                 self.assertEqual(inspect_single_view(Model(names,values),image)['safety_prediction'],expected)
 
 class FocusTests(unittest.TestCase):
-    def test_capture_requires_confirmed_pause_and_focus(self):
-        camera = PiCamera()
-        camera.device = SimpleNamespace(
-            camera_controls={'AfPause': (0, 2, 0)}, set_controls=lambda values: commands.append(values)
+    def setUp(self):
+        self.camera = PiCamera()
+        self.commands = []
+        self.camera.device = SimpleNamespace(
+            camera_controls={'AfPause': (0, 2, 0)}, set_controls=self.commands.append
         )
-        commands = []
         controls = SimpleNamespace(AfPauseEnum=SimpleNamespace(Deferred=1, Resume=2))
-        metadata = {'AfState': 2, 'AfPauseState': 0, 'focus_lock_supported': True}
-        frame = (1, Image.new('RGB', (1, 1)), b'', metadata, time.monotonic(), time.monotonic())
-        with patch.dict('sys.modules', {'libcamera': SimpleNamespace(controls=controls)}):
-            with patch.object(camera, '_read', return_value=frame):
-                with self.assertRaises(RuntimeError):
-                    camera.jpeg()
-                camera.set_focus_lock(True)
-                self.assertEqual(commands[-1], {'AfPause': 1})
-                with self.assertRaises(RuntimeError):
-                    camera.jpeg()
-                metadata.update(AfState=3, AfPauseState=2)
-                with self.assertRaises(RuntimeError):
-                    camera.jpeg()
-                metadata['AfState'] = 2
-                self.assertEqual(camera.preview()[1]['focus_state'], 'locked')
-                self.assertEqual(camera.jpeg()[1]['AfPauseState'], 2)
-                camera.set_focus_lock(False)
-                self.assertEqual(commands[-1], {'AfPause': 2})
-                with self.assertRaises(RuntimeError):
-                    camera.jpeg()
+        libcamera = patch.dict('sys.modules', {'libcamera': SimpleNamespace(controls=controls)})
+        libcamera.start()
+        self.addCleanup(libcamera.stop)
+
+    def frames(self, *states):
+        def read(*, fresh, accept, timeout_message):
+            self.assertTrue(fresh)
+            state, pause = next(metadata)
+            frame_metadata = {'AfState': state, 'AfPauseState': pause}
+            if not accept(frame_metadata):
+                raise TimeoutError(timeout_message)
+            now = time.monotonic()
+            return (1, Image.new('RGB', (1, 1)), b'', frame_metadata, now, now)
+        metadata = iter(states)
+        return patch.object(self.camera, '_read', side_effect=read)
+
+    def test_one_capture_focuses_locks_and_resumes(self):
+        with self.frames((2, 0), (2, 2)):
+            _, metadata = self.camera.jpeg()
+        self.assertEqual(metadata['AfPauseState'], 2)
+        self.assertEqual(self.commands, [{'AfPause': 1}, {'AfPause': 2}])
+        self.assertFalse(self.camera.focus_lock_requested)
+
+    def test_focus_and_lock_failures_do_not_capture(self):
+        with self.frames((1, 0)), self.assertRaises(TimeoutError):
+            self.camera.jpeg()
+        self.assertEqual(self.commands, [])
+        for final_state, error in [((2, 0), TimeoutError), ((3, 2), RuntimeError)]:
+            with self.frames((2, 0), final_state), self.assertRaises(error):
+                self.camera.jpeg()
+            self.assertEqual(self.commands[-2:], [{'AfPause': 1}, {'AfPause': 2}])
+
+    def test_existing_manual_lock_is_preserved(self):
+        self.camera.set_focus_lock(True)
+        with self.frames((2, 2)):
+            self.camera.jpeg()
+        self.assertEqual(self.commands, [{'AfPause': 1}])
+        self.assertTrue(self.camera.focus_lock_requested)
