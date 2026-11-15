@@ -68,6 +68,12 @@ class Review(BaseModel):
     notes: str = Field(default="", max_length=4000)
 
 
+class ExposureSettings(BaseModel):
+    mode: Literal['auto', 'manual'] = 'auto'
+    exposure_us: int = Field(default=4000, ge=1, le=66666, strict=True)
+    gain: float = Field(default=1.0, ge=1, le=32, allow_inf_nan=False)
+
+
 class Store:
     def __init__(self, directory):
         self.root = Path(directory).resolve()
@@ -249,6 +255,15 @@ def create_app(data_dir=None, engine_factory=None, camera=None, lan_ip=None):
             raise HTTPException(503, "เชื่อมกล้องใหม่ไม่ได้: " + str(exc)) from exc
         return health()
 
+    @app.put("/api/camera/exposure")
+    def camera_exposure(body: ExposureSettings):
+        try:
+            return camera.set_exposure(body.mode, body.exposure_us, body.gain)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(503, "ตั้งค่ารับแสงไม่สำเร็จ: " + str(exc)) from exc
+
     @app.get("/api/camera/diagnostics")
     def camera_diagnostics():
         result = camera.diagnostics()
@@ -262,7 +277,9 @@ def create_app(data_dir=None, engine_factory=None, camera=None, lan_ip=None):
         try:
             data, info = camera.preview()
             return Response(data, media_type="image/jpeg", headers={
-                "X-Frame-Sequence": str(info["sequence"]), "X-Frame-Age-Ms": str(info["age_ms"])})
+                "X-Frame-Sequence": str(info["sequence"]), "X-Frame-Age-Ms": str(info["age_ms"]),
+                "X-Exposure-Us": str(info.get("exposure_us") or ""),
+                "X-Analogue-Gain": str(info.get("analogue_gain") or "")})
         except Exception as exc:
             raise HTTPException(503, "อ่านภาพกล้องไม่ได้: " + str(exc)) from exc
 

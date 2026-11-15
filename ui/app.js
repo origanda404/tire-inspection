@@ -24,6 +24,9 @@ function renderButtons(){
   $('saveReview').disabled=working||final||analyzing;
   $('finalize').disabled=working||current.status!=='review';
   $('startCamera').disabled=working||final||analyzing;
+  $('applyExposure').disabled=working||final||analyzing||!live;
+  $('exposureMode').disabled=working||final||analyzing;
+  for(const id of ['exposureUs','exposureGain'])$(id).disabled=working||final||analyzing||$('exposureMode').value==='auto';
   $('files').disabled=working||final||analyzing;
   for(const id of ['human','inspector','notes'])$(id).disabled=working||final||analyzing;
 }
@@ -73,6 +76,8 @@ async function previewLoop(version){
     const previous=previewURL;previewURL=URL.createObjectURL(blob);$('preview').src=previewURL;
     if(previous)URL.revokeObjectURL(previous);
     $('preview').hidden=false;$('previewNote').hidden=true;
+    const actual=r.headers?.get('X-Exposure-Us'), gain=r.headers?.get('X-Analogue-Gain');
+    $('exposureActual').textContent=actual?'ค่าจริงจากกล้อง: '+actual+' µs · gain '+(gain||'ไม่รายงาน'):'กล้องยังไม่รายงานค่ารับแสงจริง';
   }catch(e){
     if(version!==previewVersion)return;
     stopPreview();notice(e.name==='AbortError'?'กล้องไม่ตอบสนอง กรุณากดเชื่อมกล้องใหม่':e.message);return;
@@ -91,7 +96,18 @@ async function saveReview(){
 for(const id of ['human','inspector','notes'])$(id).addEventListener('input',()=>{reviewDirty=true;$('reviewState').textContent='มีหมายเหตุที่ยังไม่บันทึก';});
 $('loadModel').onclick=()=>run(async()=>{await api('/model/load','POST');await health();});
 $('create').onclick=()=>run(async()=>{current=await api('/sessions','POST',{tire_id:$('tire').value,operator:$('operator').value,source:$('source').value});show('round');render(true);});
-$('startCamera').onclick=()=>run(async()=>{stopPreview();await api('/camera/reconnect','POST');startPreview();await health();});
+$('startCamera').onclick=()=>run(async()=>{stopPreview();await api('/camera/reconnect','POST');fillExposure(await api('/camera/diagnostics'));startPreview();await health();});
+function fillExposure(info){
+  if(!info.exposure_requested)return;
+  const e=info.exposure_requested;$('exposureMode').value=e.mode;$('exposureUs').value=e.exposure_us;$('exposureGain').value=e.gain;
+}
+$('exposureMode').onchange=renderButtons;
+$('applyExposure').onclick=()=>run(async()=>{
+  const body={mode:$('exposureMode').value,exposure_us:Number($('exposureUs').value),gain:Number($('exposureGain').value)};
+  stopPreview();$('exposureActual').textContent='กำลังตั้งค่ากล้อง…';
+  try{fillExposure(await api('/camera/exposure','PUT',body));}
+  finally{startPreview();}
+});
 $('capture').onclick=()=>run(async()=>{current=await api('/sessions/'+current.id+'/capture','POST');render();});
 $('files').onchange=()=>run(async()=>{const files=[...$('files').files];for(const file of files){const form=new FormData();form.append('file',file);current=await api('/sessions/'+current.id+'/images','POST',form);render();}$('files').value='';});
 $('analyze').onclick=()=>run(async()=>{if(reviewDirty)await saveReview();stopPreview();current=await api('/sessions/'+current.id+'/analyze','POST');render();});

@@ -62,5 +62,17 @@ function fixture(){
     run('stopPreview()');reply({ok:true,blob:async()=>({})});await pending;
     assert.equal(element('preview').hidden,true);assert.equal(element('preview').src,undefined);
   }
-  console.log('PASS: 5 UI regression cases (stale polls, review edits, preview lifecycle)');
+  {
+    const {run,element}=fixture();
+    run("current.status='draft';live=true;previewLoop=async()=>{};api=async(path,method,body)=>{globalThis.submitted={path,method,body};return {exposure_requested:body};}");
+    element('exposureMode').value='manual';element('exposureUs').value='2000';element('exposureGain').value='2';
+    await element('applyExposure').onclick();
+    assert.equal(run('submitted.path'),'/camera/exposure');
+    assert.equal(run('submitted.body.exposure_us'),2000);
+    assert.equal(run('submitted.body.gain'),2);
+    assert.equal(run('live'),true);
+    element('exposureMode').value='auto';run('renderButtons()');
+    assert.equal(element('exposureUs').disabled,true);
+  }
+  console.log('PASS: 6 UI regression cases (stale polls, review edits, preview lifecycle, exposure controls)');
 })().catch(e=>{console.error(e);process.exitCode=1;});

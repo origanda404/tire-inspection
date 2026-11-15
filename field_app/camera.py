@@ -1,6 +1,7 @@
 """One camera owner, bounded waits and latest-frame preview (no frame backlog)."""
 import io
 import json
+import math
 import threading
 import time
 from importlib.metadata import version, PackageNotFoundError
@@ -27,6 +28,7 @@ class PiCamera:
         self.active_until = 0
         self.configuration = {}
         self.properties = {}
+        self.exposure_requested = {"mode": "auto", "exposure_us": 4000, "gain": 1.0}
 
     def start(self):
         with self.lock:
@@ -39,6 +41,49 @@ class PiCamera:
         with self.lock:
             self._close()
             self._open()
+
+    @staticmethod
+    def _exposure_controls(device, settings):
+        mode, duration, gain = settings['mode'], settings['exposure_us'], settings['gain']
+        if mode not in ('auto', 'manual'):
+            raise ValueError('Exposure mode must be auto or manual')
+        if mode == 'auto':
+            controls = {'AeEnable': True} if 'AeEnable' in device.camera_controls else {}
+        else:
+            if (isinstance(duration, bool) or not isinstance(duration, int)
+                    or not 1 <= duration <= 66666 or not math.isfinite(gain) or not 1 <= gain <= 32):
+                raise ValueError('Exposure must be 1–66666 microseconds and gain 1–32')
+            controls = {'AeEnable': False, 'ExposureTime': duration, 'AnalogueGain': gain}
+            for name, value in (('ExposureTime', duration), ('AnalogueGain', gain)):
+                limits = device.camera_controls.get(name)
+                if limits is None:
+                    raise ValueError('Camera does not support ' + name)
+                low, high = limits[:2]
+                if value < low or (high > 0 and value > high):
+                    raise ValueError(f'{name} outside camera range: {low}–{high}')
+            if 'AeEnable' not in device.camera_controls:
+                controls.pop('AeEnable')
+        # New libcamera versions expose independent auto/manual modes (0/1).
+        for name in ('ExposureTimeMode', 'AnalogueGainMode'):
+            if name in device.camera_controls:
+                controls[name] = 1 if mode == 'manual' else 0
+        return controls
+
+    def set_exposure(self, mode, exposure_us=4000, gain=1.0):
+        settings = dict(mode=mode, exposure_us=exposure_us, gain=gain)
+        with self.lock:
+            if self.device is None:
+                raise RuntimeError('เปิดกล้องก่อนปรับเวลารับแสง')
+            self._exposure_controls(self.device, settings)  # Reject invalid input before stopping.
+            previous = self.exposure_requested
+            self._close()  # Invalidates old readers and drains the sole producer.
+            self.exposure_requested = settings
+            try:
+                self._open()  # Apply before start, avoiding frames queued with old controls.
+            except Exception:
+                self.exposure_requested = previous
+                raise
+            return self.diagnostics()
 
     def _open(self):
         if self.factory is None:
@@ -55,6 +100,9 @@ class PiCamera:
                 main={'size': (1280, 960), 'format': 'BGR888'},
                 raw=None, buffer_count=4, queue=False, controls=controls)
             device.configure(config)
+            exposure_controls = self._exposure_controls(device, self.exposure_requested)
+            if exposure_controls:
+                device.set_controls(exposure_controls)
             device.start()
             with self.condition:
                 self.device = device
@@ -127,6 +175,7 @@ class PiCamera:
                 output = io.BytesIO()
                 preview.save(output, format='JPEG', quality=75)
                 finished = time.monotonic()
+                metadata['exposure_requested'] = dict(self.exposure_requested)
                 metadata['camera_configuration'] = self.configuration
                 metadata['camera_properties'] = self.properties
                 metadata['capture_pipeline_ms'] = round((finished - started) * 1000, 1)
@@ -166,7 +215,9 @@ class PiCamera:
 
     def preview(self):
         frame = self._read()
-        return frame[2], {'sequence': frame[0], 'age_ms': round((time.monotonic() - frame[4]) * 1000, 1)}
+        return frame[2], {'sequence': frame[0], 'age_ms': round((time.monotonic() - frame[4]) * 1000, 1),
+                          'exposure_us': frame[3].get('ExposureTime'),
+                          'analogue_gain': frame[3].get('AnalogueGain')}
 
     def jpeg(self):
         # A full-size frame requested after the user's capture, never a preview JPEG.
@@ -186,6 +237,7 @@ class PiCamera:
             return {'open': self.device is not None, 'error': self.error,
                     'worker_alive': bool(self.worker and self.worker.is_alive()),
                     'picamera2_version': package_version, 'configuration': self.configuration,
+                    'exposure_requested': dict(self.exposure_requested),
                     'properties': self.properties, 'sequence': frame[0] if frame else None,
                     'frame_age_ms': round((time.monotonic() - frame[4]) * 1000, 1) if frame else None,
                     'metadata': frame[3] if frame else None,
