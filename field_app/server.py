@@ -1,4 +1,6 @@
-"""Single-process, loopback-only field-trial server."""
+"""Single-process field UI; loopback by default, explicit private-LAN opt-in."""
+import argparse
+import ipaddress
 import csv
 import hashlib
 import io
@@ -27,6 +29,27 @@ from field_app.camera import PiCamera
 
 ROOT = Path(__file__).resolve().parents[1]
 MAX_IMAGE = 20 * 1024 * 1024
+
+
+LAN_NETWORKS = tuple(ipaddress.ip_network(n) for n in ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'))
+
+
+def lan_address(value):
+    try:
+        address = ipaddress.IPv4Address(value)
+    except ipaddress.AddressValueError as exc:
+        raise ValueError('LAN IP must be an IPv4 address') from exc
+    if not any(address in network for network in LAN_NETWORKS):
+        raise ValueError('LAN IP must be in 10/8, 172.16/12 or 192.168/16')
+    return str(address)
+
+
+def local_peer(value):
+    try:
+        address = ipaddress.ip_address(value)
+        return address.is_loopback or any(address in network for network in LAN_NETWORKS)
+    except ValueError:
+        return False
 
 
 def now():
@@ -86,7 +109,10 @@ class Store:
             return [json.loads(row[0]) for row in db.execute("SELECT payload FROM sessions")]
 
 
-def create_app(data_dir=None, engine_factory=None, camera=None):
+def create_app(data_dir=None, engine_factory=None, camera=None, lan_ip=None):
+    lan_ip = lan_address(lan_ip) if lan_ip is not None else None
+    allowed_hosts = {"localhost", "127.0.0.1"}
+    allowed_hosts.add(lan_ip if lan_ip else "testserver")
     store = Store(data_dir or os.environ.get("TIRE_DATA_DIR", ROOT / "data/field-runtime"))
     lock = threading.RLock()
     camera = camera or PiCamera()
@@ -121,10 +147,14 @@ def create_app(data_dir=None, engine_factory=None, camera=None):
     app.state.store = store
 
     @app.middleware("http")
-    async def local_only(request: Request, call_next):
-        # Browser-origin and DNS-rebinding guard. No LAN service in this release.
-        if request.url.hostname not in {"localhost", "127.0.0.1", "testserver"}:
-            return JSONResponse({"detail": "Local access only"}, status_code=403)
+    async def network_guard(request: Request, call_next):
+        # Explicit hosts prevent arbitrary DNS names from becoming trusted origins.
+        if request.url.hostname not in allowed_hosts:
+            return JSONResponse({"detail": "Host not allowed"}, status_code=403)
+        if lan_ip and (request.client is None or not local_peer(request.client.host)):
+            return JSONResponse({"detail": "Private LAN access only"}, status_code=403)
+        if request.headers.get("sec-fetch-site") == "cross-site":
+            return JSONResponse({"detail": "Cross-site request refused"}, status_code=403)
         origin = request.headers.get("origin")
         if request.method not in {"GET", "HEAD", "OPTIONS"}:
             if request.headers.get("x-tire-client") != "field-ui":
@@ -406,6 +436,21 @@ def create_app(data_dir=None, engine_factory=None, camera=None):
     return app
 
 
-if __name__ == "__main__":
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--lan-ip", help="Pi private IPv4 address to allow, e.g. 192.168.1.25")
+    parser.add_argument("--data-dir", type=Path, help="Runtime data directory; otherwise uses TIRE_DATA_DIR")
+    args = parser.parse_args(argv)
+    try:
+        address = lan_address(args.lan_ip) if args.lan_ip else None
+    except ValueError as exc:
+        parser.error(str(exc))
     import uvicorn
-    uvicorn.run(create_app(), host="127.0.0.1", port=8765, workers=1)
+    print(f"Open http://{address or '127.0.0.1'}:8765")
+    uvicorn.run(create_app(data_dir=args.data_dir, lan_ip=address),
+                host="0.0.0.0" if address else "127.0.0.1", port=8765, workers=1,
+                proxy_headers=False)
+
+
+if __name__ == "__main__":
+    main()

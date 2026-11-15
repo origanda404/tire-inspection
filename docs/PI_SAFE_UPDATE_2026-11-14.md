@@ -1,3 +1,5 @@
+> รุ่น LAN วันที่ 15 พฤศจิกายน 2026: ใช้ [PI_LAN_RUNBOOK.md](PI_LAN_RUNBOOK.md) สำหรับคำสั่งอัปเดตและรันผ่าน IP โดยตรง คู่มือเก่าด้านล่างรัน localhost
+
 # อัปเดตและทดสอบ Pi โดยรักษา environment/ข้อมูลเดิม
 
 วันที่ 14 พฤศจิกายน 2026 — branch `camera-review-fixes-2026-11-14` ต่อจาก `ux-ui-pi-trial` (`d5b639f254369376edc78503dfb8f515837a166d`) ไม่ merge main

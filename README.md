@@ -1,3 +1,5 @@
+> รุ่นล่าสุดรวม LAN: อ่าน [สถานะ](STATUS.md) และ [ขั้นตอนทดสอบ Pi](docs/PI_LAN_RUNBOOK.md) โค้ดมี --lan-ip สำหรับเปิดผ่าน IP ของ Pi และ --data-dir สำหรับข้อมูลทดสอบแยก
+
 # Tire Inspection — workspace สำหรับพัฒนาต่อ
 
 ผู้ใช้ยอมรับโมเดลปัจจุบันสำหรับทดลองหน้างาน วันที่10 พฤศจิกายน2026 ให้เก็บผลเพื่อปรับปรุงภายหลัง ไม่ฝึกใหม่หรือเปลี่ยนกฎในงานแยก workspace นี้
@@ -23,7 +25,7 @@
 ## โครงสร้าง
 - inference/: โค้ดภาพเดี่ยวและรวมผลจากแพ็กเกจเดิม
 - models/: .pt, .onnx, audit เดิม และ release.json
-- ui/: เตรียมพัฒนา UI ยังไม่เลือก framework
+- ui/: เว็บ UI เชื่อม FastAPI/SQLite/ONNX ผ่าน field_app/
 - data/input/: ภาพที่จะทดลอง
 - data/field-tests/: แบบบันทึกผลหน้างาน
 - outputs/: JSON ผลทำนาย
