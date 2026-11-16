@@ -202,6 +202,14 @@ class FocusTests(unittest.TestCase):
                 self.camera.jpeg()
             self.assertEqual(self.commands[-2:], [{'AfPause': 1}, {'AfPause': 2}])
 
+    def test_failed_autofocus_restarts_once_before_locking(self):
+        with patch.object(self.camera, "restart") as restart:
+            with self.frames((3, 0), (2, 0), (2, 2)):
+                _, metadata = self.camera.jpeg()
+            restart.assert_called_once()
+        self.assertEqual(metadata["AfPauseState"], 2)
+        self.assertEqual(self.commands, [{"AfPause": 1}, {"AfPause": 2}])
+
     def test_existing_manual_lock_is_preserved(self):
         self.camera.set_focus_lock(True)
         with self.frames((2, 2)):

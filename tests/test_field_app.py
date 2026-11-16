@@ -1,14 +1,16 @@
 import io
 import json
+import sqlite3
 import tempfile
 import time
 import unittest
 import zipfile
+from unittest.mock import patch
 from pathlib import Path
 
 from fastapi.testclient import TestClient
 from PIL import Image
-from field_app.server import create_app
+from field_app.server import Store, create_app
 from inference.onnx_engine import OnnxEngine
 
 HEADERS = {"X-Tire-Client": "field-ui"}
@@ -62,6 +64,34 @@ class FieldAppTest(unittest.TestCase):
                 return item
             time.sleep(.05)
         self.fail('Analysis timed out')
+
+    def test_analysis_waits_for_pending_capture_in_same_session(self):
+        sid = self.new(source="camera")
+        url = f"/api/sessions/{sid}"
+
+        def jpeg():
+            other = TestClient(self.app, headers=HEADERS)
+            analyzing = other.post(url + "/analyze")
+            self.assertEqual(analyzing.status_code, 409, analyzing.text)
+            self.assertEqual(other.post(url + "/capture").status_code, 409)
+            data = io.BytesIO()
+            Image.new("RGB", (32, 32)).save(data, format="JPEG")
+            return data.getvalue(), {}
+
+        with patch.object(OfflineCamera, "jpeg", side_effect=jpeg):
+            self.assertEqual(self.client.post(url + "/capture").status_code, 200)
+        self.assertEqual(self.analyze(sid)["status"], "review")
+
+    def test_failed_db_write_removes_only_unregistered_image(self):
+        sid = self.new()
+        source, item = self.upload(sid)
+        original = Path(self.tmp.name) / item["images"][0]["path"]
+        with patch.object(Store, "put", side_effect=sqlite3.OperationalError("test failure")):
+            result = self.client.post(f"/api/sessions/{sid}/images",
+                                      files={"file": ("test.png", source.read_bytes(), "image/png")})
+        self.assertEqual(result.status_code, 503)
+        self.assertEqual(list(original.parent.iterdir()), [original])
+        self.assertEqual(self.client.get(f"/api/sessions/{sid}").json()["images"], item["images"])
 
     def test_real_model_roundtrip_export_and_reopen(self):
         sid = self.new()

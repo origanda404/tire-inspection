@@ -5,6 +5,7 @@ import csv
 import hashlib
 import io
 import json
+import logging
 import os
 import shutil
 import sqlite3
@@ -126,6 +127,7 @@ def create_app(data_dir=None, engine_factory=None, camera=None, lan_ip=None, lan
     engine = None
     engine_error = ""
     busy = False
+    pending_captures = set()
     release = json.loads((ROOT / "models/release.json").read_text(encoding="utf-8"))
 
     def load_engine():
@@ -221,15 +223,25 @@ def create_app(data_dir=None, engine_factory=None, camera=None, lan_ip=None, lan
         target = store.root / relative
         target.parent.mkdir(exist_ok=True)
         temp = target.with_suffix(".tmp")
-        with temp.open("wb") as output:
-            output.write(data)
-            output.flush()
-            os.fsync(output.fileno())
-        temp.replace(target)
+        try:
+            with temp.open("wb") as output:
+                output.write(data)
+                output.flush()
+                os.fsync(output.fileno())
+            temp.replace(target)
+        finally:
+            temp.unlink(missing_ok=True)
         item["images"].append(dict(id=vid, path=relative, name=name[:200], captured_at=now(),
                                    sha256=hashlib.sha256(data).hexdigest(), camera_metadata=metadata))
         item.update(status="draft", report=None, error="", completed=0)
-        store.put(item)
+        try:
+            store.put(item)
+        except sqlite3.Error:
+            try:
+                target.unlink(missing_ok=True)
+            except OSError:
+                logging.getLogger(__name__).exception("Could not clean up unregistered image %s", target)
+            raise
         return item
 
     @app.get("/api/health")
@@ -342,14 +354,19 @@ def create_app(data_dir=None, engine_factory=None, camera=None, lan_ip=None, lan
             item = editable(sid)
             if item["source"] != "camera":
                 raise HTTPException(409, "รอบนี้ใช้ภาพนำเข้า")
-        # Camera I/O must not block unrelated sessions or analysis progress.
+            if sid in pending_captures:
+                raise HTTPException(409, "รอบนี้กำลังถ่ายภาพ กรุณารอ")
+            pending_captures.add(sid)
         try:
-            data, metadata = camera.jpeg()
-        except Exception as exc:
-            raise HTTPException(503, "ถ่ายภาพไม่สำเร็จ: " + str(exc)) from exc
-        with lock:
-            item = editable(sid)  # Session may have been finalized/analyzed while waiting.
-            return add_image(item, data, "Camera " + now(), metadata)
+            try:
+                data, metadata = camera.jpeg()
+            except Exception as exc:
+                raise HTTPException(503, "ถ่ายภาพไม่สำเร็จ: " + str(exc)) from exc
+            with lock:
+                return add_image(editable(sid), data, "Camera " + now(), metadata)
+        finally:
+            with lock:
+                pending_captures.discard(sid)
 
     @app.get("/api/sessions/{sid}/images/{vid}")
     def image(sid: str, vid: str):
@@ -402,6 +419,8 @@ def create_app(data_dir=None, engine_factory=None, camera=None, lan_ip=None, lan
         nonlocal busy
         with lock:
             item = editable(sid)
+            if sid in pending_captures:
+                raise HTTPException(409, "รอบนี้กำลังถ่ายภาพ กรุณารอให้บันทึกเสร็จก่อนวิเคราะห์")
             if busy:
                 raise HTTPException(409, "กำลังวิเคราะห์รอบอื่น กรุณารอ")
             if not item["images"]:

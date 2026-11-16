@@ -264,8 +264,13 @@ class PiCamera:
         locked_or_failed = ('locked', 'lock_failed')
         restore_auto = not self.focus_lock_requested
         if restore_auto:
-            self._read(fresh=True, accept=lambda m: self._focus_state(m) == 'focused',
-                       timeout_message=focus_error)
+            focus = self._read(fresh=True, accept=lambda m: self._focus_state(m) in ('focused', 'failed'),
+                               timeout_message=focus_error)
+            if self._focus_state(focus[3]) == 'failed':
+                # Reopening starts a new continuous AF scan with the same exposure settings.
+                self.restart()
+                self._read(fresh=True, accept=lambda m: self._focus_state(m) == 'focused',
+                           timeout_message=focus_error)
             self.set_focus_lock(True)
         try:
             frame = self._read(fresh=True, accept=lambda m: self._focus_state(m) in locked_or_failed,
